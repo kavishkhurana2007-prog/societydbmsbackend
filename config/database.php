@@ -42,4 +42,3 @@ function getDBConnection() {
     }
 }
 
-$pdo = getDBConnection();

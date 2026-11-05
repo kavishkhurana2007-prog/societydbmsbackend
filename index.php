@@ -367,7 +367,6 @@ function deleteRecord($pdo, $config, $key) {
 
 try {
 
-    $pdo = getDBConnection();
 
     $requestUri = parse_url(
         $_SERVER['REQUEST_URI'],
@@ -392,8 +391,7 @@ try {
 
     if ($path === 'health' && $method === 'GET') {
 
-        $pdo->query('SELECT 1');
-
+  
         sendResponse([
             'success' => true,
             'message' => 'NSUT Society Management API is running'
@@ -403,7 +401,7 @@ try {
     /*
     | LIST TABLES
     */
-
+    $pdo = getDBConnection();
     if ($path === 'tables' && $method === 'GET') {
 
         $result = [];
