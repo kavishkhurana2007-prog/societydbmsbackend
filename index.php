@@ -367,7 +367,6 @@ function deleteRecord($pdo, $config, $key) {
 
 try {
 
-
     $requestUri = parse_url(
         $_SERVER['REQUEST_URI'],
         PHP_URL_PATH
@@ -382,16 +381,16 @@ try {
 
     $path = trim($matches[1] ?? '', '/');
     $parts = $path === '' ? [] : explode('/', $path);
-
     $method = $_SERVER['REQUEST_METHOD'];
 
     /*
+    |--------------------------------------------------------------------------
     | HEALTH CHECK
+    |--------------------------------------------------------------------------
+    | This route deliberately does not connect to the database.
     */
 
     if ($path === 'health' && $method === 'GET') {
-
-  
         sendResponse([
             'success' => true,
             'message' => 'NSUT Society Management API is running'
@@ -399,25 +398,50 @@ try {
     }
 
     /*
+    |--------------------------------------------------------------------------
     | LIST TABLES
+    |--------------------------------------------------------------------------
+    | Fetch all table counts in one database round trip.
     */
-    $pdo = getDBConnection();
-    if ($path === 'tables' && $method === 'GET') {
+
+    if ($path === 'tables') {
+
+        if ($method !== 'GET') {
+            sendResponse([
+                'success' => false,
+                'message' => 'Method not allowed'
+            ], 405);
+        }
+
+        $pdo = getDBConnection();
+        $countQueries = [];
+
+        foreach ($tables as $resource => $config) {
+            $countQueries[] =
+                "SELECT " . $pdo->quote($resource) .
+                " AS resource, COUNT(*) AS record_count " .
+                "FROM `{$config['table']}`";
+        }
+
+        $countRows = $pdo->query(
+            implode(' UNION ALL ', $countQueries)
+        )->fetchAll();
+
+        $counts = [];
+
+        foreach ($countRows as $row) {
+            $counts[$row['resource']] = (int)$row['record_count'];
+        }
 
         $result = [];
 
         foreach ($tables as $resource => $config) {
-
-            $stmt = $pdo->query(
-                "SELECT COUNT(*) FROM `{$config['table']}`"
-            );
-
             $result[] = [
                 'resource' => $resource,
                 'table' => $config['table'],
                 'columns' => $config['columns'],
                 'primary_key' => $config['pk'],
-                'record_count' => (int)$stmt->fetchColumn()
+                'record_count' => $counts[$resource] ?? 0
             ];
         }
 
@@ -428,33 +452,46 @@ try {
     }
 
     /*
+    |--------------------------------------------------------------------------
     | DASHBOARD STATISTICS
+    |--------------------------------------------------------------------------
+    | Fetch all dashboard counts in one SQL statement / round trip.
     */
 
-    if ($path === 'dashboard' && $method === 'GET') {
+    if ($path === 'dashboard') {
 
-        $stats = [];
-
-        $countQueries = [
-            'students' => 'SELECT COUNT(*) FROM STUDENT',
-            'faculty' => 'SELECT COUNT(*) FROM FACULTY',
-            'societies' => 'SELECT COUNT(*) FROM SOCIETY',
-            'memberships' => 'SELECT COUNT(*) FROM MEMBERSHIP',
-            'events' => 'SELECT COUNT(*) FROM EVENT',
-            'applications' => 'SELECT COUNT(*) FROM APPLICATION',
-            'registrations' => 'SELECT COUNT(*) FROM EVENT_REGISTRATION',
-            'budgets' => 'SELECT COUNT(*) FROM EVENT_BUDGET'
-        ];
-
-        foreach ($countQueries as $name => $query) {
-            $stats[$name] = (int)$pdo->query($query)->fetchColumn();
+        if ($method !== 'GET') {
+            sendResponse([
+                'success' => false,
+                'message' => 'Method not allowed'
+            ], 405);
         }
 
-        $stats['upcoming_events'] = (int)$pdo->query(
-            "SELECT COUNT(*) FROM EVENT
-             WHERE `Date` >= CURDATE()
-             AND Status = 'Upcoming'"
-        )->fetchColumn();
+        $pdo = getDBConnection();
+
+        $query = "
+            SELECT
+                (SELECT COUNT(*) FROM STUDENT) AS students,
+                (SELECT COUNT(*) FROM FACULTY) AS faculty,
+                (SELECT COUNT(*) FROM SOCIETY) AS societies,
+                (SELECT COUNT(*) FROM MEMBERSHIP) AS memberships,
+                (SELECT COUNT(*) FROM EVENT) AS events,
+                (SELECT COUNT(*) FROM APPLICATION) AS applications,
+                (SELECT COUNT(*) FROM EVENT_REGISTRATION) AS registrations,
+                (SELECT COUNT(*) FROM EVENT_BUDGET) AS budgets,
+                (
+                    SELECT COUNT(*)
+                    FROM EVENT
+                    WHERE `Date` >= CURDATE()
+                    AND Status = 'Upcoming'
+                ) AS upcoming_events
+        ";
+
+        $stats = $pdo->query($query)->fetch(PDO::FETCH_ASSOC);
+
+        foreach ($stats as $key => $value) {
+            $stats[$key] = (int)$value;
+        }
 
         sendResponse([
             'success' => true,
@@ -463,7 +500,9 @@ try {
     }
 
     /*
+    |--------------------------------------------------------------------------
     | RESOURCE ROUTES
+    |--------------------------------------------------------------------------
     */
 
     $resource = $parts[0] ?? '';
@@ -476,6 +515,15 @@ try {
         ], 404);
     }
 
+    if (!in_array($method, ['GET', 'POST', 'PUT', 'DELETE'], true)) {
+        sendResponse([
+            'success' => false,
+            'message' => 'Method not allowed'
+        ], 405);
+    }
+
+    // Connect only after the route and HTTP method are validated.
+    $pdo = getDBConnection();
     $config = $tables[$resource];
 
     if ($method === 'GET') {
@@ -506,7 +554,6 @@ try {
     if ($method === 'POST') {
 
         $data = getRequestData();
-
         $result = insertRecord($pdo, $config, $data);
 
         sendResponse([
@@ -551,16 +598,11 @@ try {
         ]);
     }
 
-    sendResponse([
-        'success' => false,
-        'message' => 'Method not allowed'
-    ], 405);
-
 } catch (PDOException $e) {
 
     error_log($e->getMessage());
 
-    $code = $e->getCode() === '23000' ? 409 : 500;
+    $code = (string)$e->getCode() === '23000' ? 409 : 500;
 
     sendResponse([
         'success' => false,
