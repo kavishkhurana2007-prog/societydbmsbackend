@@ -382,6 +382,9 @@ try {
     $path = trim($matches[1] ?? '', '/');
     $parts = $path === '' ? [] : explode('/', $path);
     $method = $_SERVER['REQUEST_METHOD'];
+    if ($method === 'HEAD') {
+    $method = 'GET';
+}
 
     /*
     |--------------------------------------------------------------------------
